@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export function siteUrl(value = process.env.AUDIT_SITE_URL ?? 'https://system-design.space/') {
   const url = new URL(value);
@@ -47,10 +48,54 @@ export async function settleAnimations(page) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   });
 }
+export class AuditLoadError extends Error {
+  constructor(stage, message, { retryable = false, cause } = {}) {
+    super(message, { cause });
+    this.stage = stage;
+    this.retryable = retryable;
+  }
+}
+
 export async function openPublicPage(page, route) {
-  const response = await page.goto(publicRoute(route).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
-  if (!response?.ok()) throw new Error(`Page HTTP ${response?.status()}: ${route}`);
-  await waitForClientReady(page);
+  const url = publicRoute(route);
+  let response;
+  try {
+    response = await page.goto(url.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+  } catch (cause) {
+    const retryable = cause.name === 'TimeoutError' ||
+      /net::ERR_(CONNECTION_RESET|CONNECTION_CLOSED|CONNECTION_TIMED_OUT|TIMED_OUT|NETWORK_CHANGED|NAME_NOT_RESOLVED)/.test(cause.message);
+    throw new AuditLoadError('navigation', cause.message, { retryable, cause });
+  }
+  const status = response?.status();
+  if (!response?.ok()) {
+    const retryable = status === 408 || status === 429 || (status >= 500 && status < 600);
+    throw new AuditLoadError('http', `Page HTTP ${status}: ${route}`, { retryable });
+  }
+  try {
+    await waitForClientReady(page);
+  } catch (cause) {
+    throw new AuditLoadError('readiness', cause.message, { retryable: cause.name === 'TimeoutError', cause });
+  }
+}
+
+// Only transient loads are repeated, once and in a fresh isolated context.
+// A measured geometry/link failure must remain visible, not be retried away.
+export async function withAuditPage(browser, options, run, { attempts = [], wait = delay } = {}) {
+  for (;;) {
+    const context = await createAuditContext(browser, options);
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      return await run(page);
+    } catch (error) {
+      if (!(error instanceof AuditLoadError)) throw error;
+      attempts.push({ stage: error.stage, message: error.message });
+      if (!error.retryable || attempts.length >= 2) throw error;
+    } finally {
+      await context.close();
+    }
+    await wait(500);
+  }
 }
 export async function pooled(items, fn, concurrency = 4) {
   const pending = items.map((value, index) => ({ value, index }));
@@ -67,7 +112,7 @@ export function finishStatus(before, after, failures) {
 export async function writeAuditReport(name, report) {
   await mkdir('reports', { recursive: true });
   await writeFile(`reports/${name}.json`, JSON.stringify(report, null, 2)+'\n');
-  await writeFile(`reports/${name}.md`, `# ${name}\n\nStatus: ${report.status}\n\nPublication: ${report.publicationId ?? 'unavailable'}\n\nChecks: ${report.results?.length ?? 0}\n\n` + (report.errors ?? []).map(error => `- ${String(error).replace(/[\r\n]+/g,' ')}\n`).join(''));
+  await writeFile(`reports/${name}.md`, `# ${name}\n\nStatus: ${report.status}\n\nPublication: ${report.publicationId ?? 'unavailable'}\n\nChecks: ${report.results?.length ?? 0}\n\n` + (report.summary ? Object.entries(report.summary).map(([key, count]) => `- ${key}: ${count}\n`).join('') + '\n' : '') + (report.errors ?? []).map(error => `- ${String(error).replace(/[\r\n]+/g,' ')}\n`).join(''));
 }
 
 /** Public-site browsers may fetch the audited origin, but never execute external tags. */

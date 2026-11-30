@@ -23,3 +23,18 @@ test('waits for finite entrance animations before measuring', async ({page}) => 
   await settleAnimations(page);
   expect(await page.locator('aside').evaluate(node => new DOMMatrixReadOnly(getComputedStyle(node).transform).m41)).toBe(0);
 });
+
+test('mobile overflow cannot redefine the expected viewport width', async ({ browser }, testInfo) => {
+  const profile = layoutViewportProfiles[0];
+  const context = await browser.newContext({ viewport: { width: profile.width, height: profile.height }, isMobile: true, hasTouch: true });
+  try {
+    const page = await context.newPage();
+    // The overflowing element is outside the audited main, like the chapter header.
+    await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1"><header style="width:440px">Header</header><main data-testid="fixture">Fits</main>');
+    expect(await page.evaluate(() => window.innerWidth)).toBeGreaterThan(profile.width);
+    const route = { path: '/', locale: 'en', rootTestId: 'fixture', auditTargetTestIds: ['fixture'] };
+    await expect(runLayoutAudit(page, route, profile, testInfo)).rejects.toThrow(/document overflow: \d+ \/ 320/);
+  } finally {
+    await context.close();
+  }
+});

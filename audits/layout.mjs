@@ -113,6 +113,7 @@ export const runLayoutAudit = async (
       auditTargetTestIds,
       offenderScanTestIds,
       ignoredDescendantSelectors,
+      viewportWidth,
     }
 
      ) => {
@@ -241,7 +242,6 @@ export const runLayoutAudit = async (
           };
         }
 
-        const viewportWidth = window.innerWidth;
         const rootRect = root.getBoundingClientRect();
         const allowedLeft = Math.max(0, rootRect.left);
         const allowedRight = Math.min(viewportWidth, rootRect.right);
@@ -309,14 +309,16 @@ export const runLayoutAudit = async (
       };
 
       return {
-        viewportWidth: window.innerWidth,
+        viewportWidth,
+        browserInnerWidth: window.innerWidth,
         documentScrollWidth: document.documentElement.scrollWidth,
         documentOverflowDelta:
-          document.documentElement.scrollWidth - window.innerWidth,
+          document.documentElement.scrollWidth - viewportWidth,
         targets: auditTargetTestIds.map(scanTarget),
       }                            ;
     },
     {
+      viewportWidth: viewport.width,
       auditTargetTestIds: route.auditTargetTestIds,
       offenderScanTestIds:
         route.offenderScanTestIds ?? route.auditTargetTestIds,
