@@ -1,5 +1,5 @@
 import { chromium } from '@playwright/test';
-import { createAuditContext, fetchManifest, finishStatus, openPublicPage, pooled, writeAuditReport } from './common.mjs';
+import { AuditLoadError, fetchManifest, finishStatus, openPublicPage, pooled, withAuditPage, writeAuditReport } from './common.mjs';
 import { layoutViewportProfiles, openRouteForLayoutAudit, runLayoutAudit } from './layout.mjs';
 import { collectLabelSpills } from './svg.mjs';
 
@@ -17,27 +17,30 @@ try {
   if (!checks.length) throw new Error('No matching audit routes');
   browser = await chromium.launch();
   report.results = await pooled(checks, async ({kind,route,profile}) => {
-    const context = await createAuditContext(browser,{ viewport: {width:profile.width,height:profile.height}, deviceScaleFactor:profile.deviceScaleFactor, isMobile:profile.isMobile, hasTouch:profile.hasTouch, serviceWorkers:'block', reducedMotion:'reduce' });
-    const page = await context.newPage();
-    page.setDefaultTimeout(15000);
+    const attempts = [];
+    const options = { viewport: {width:profile.width,height:profile.height}, deviceScaleFactor:profile.deviceScaleFactor, isMobile:profile.isMobile, hasTouch:profile.hasTouch, reducedMotion:'reduce' };
+    const check = {kind,path:route.path,viewport:profile.id,attempts};
     try {
-      if (kind === 'layout') {
-        await openRouteForLayoutAudit(page, route);
-        await runLayoutAudit(page, route, profile, {attach:async()=>{}});
-      } else {
-        await openPublicPage(page, route.path);
-        const spills = await collectLabelSpills(page);
-        if (spills.length) throw new Error(JSON.stringify(spills));
-      }
-      return {kind,path:route.path,viewport:profile.id,status:'passed'};
+      await withAuditPage(browser, options, async page => {
+        if (kind === 'layout') {
+          await openRouteForLayoutAudit(page, route);
+          await runLayoutAudit(page, route, profile, {attach:async()=>{}});
+        } else {
+          await openPublicPage(page, route.path);
+          const spills = await collectLabelSpills(page);
+          if (spills.length) throw new Error(JSON.stringify(spills));
+        }
+      }, { attempts });
+      return {...check,status:'passed'};
     } catch (error) {
-      return {kind,path:route.path,viewport:profile.id,status:'failed',error:error.message};
-    } finally { await context.close(); }
+      return {...check,status:error instanceof AuditLoadError?'incomplete':'failed',error:error.message};
+    }
   }, Number(process.env.AUDIT_CONCURRENCY ?? 4));
   let after;
   try { after = await fetchManifest(); } catch(error) { report.errors.push(error.message); }
   report.status = finishStatus(before,after,report.results.some(x=>x.status==='failed'));
-  report.errors.push(...report.results.filter(x=>x.status==='failed').map(x=>`${x.path} [${x.viewport}, ${x.kind}]: ${x.error}`));
+  if (report.results.some(x=>x.status==='incomplete')) report.status = 'incomplete';
+  report.errors.push(...report.results.filter(x=>x.status!=='passed').map(x=>`${x.path} [${x.viewport}, ${x.kind}]: ${x.error}`));
 } catch(error) { report.errors.push(error.message); }
 finally { await browser?.close(); await writeAuditReport(`layout-${process.env.LAYOUT_VIEWPORT ?? 'all'}`,report); }
 console.log(`Layout audit: ${report.status}, ${report.results.length} checks, ${report.errors.length} errors`);
