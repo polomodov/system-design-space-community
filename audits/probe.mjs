@@ -8,6 +8,8 @@ export function classifyLink(status, softFail) {
   if (softFail && (softFail.statuses ?? [401, 403, 405, 429, 999]).includes(status)) return 'restricted';
   return 'unverified';
 }
+// Unverified links lack evidence of availability, so they must not let the run pass.
+export const isFailingLink = (classification) => classification === 'dead' || classification === 'unverified';
 
 export const probe = async (url) => {
   const args = [

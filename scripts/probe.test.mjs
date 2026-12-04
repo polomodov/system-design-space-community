@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {classifyLink,probe} from '../audits/probe.mjs';
+import {classifyLink,isFailingLink,probe} from '../audits/probe.mjs';
 test('link probe retries GET when HEAD is rejected',async()=>{
  const methods=[];
  const server=createServer((req,res)=>{methods.push(req.method);res.writeHead(req.method==='HEAD'?405:200);res.end('ok');});
@@ -16,4 +16,9 @@ test('missing resources, restricted responses, and unverified links are distinct
   assert.equal(classifyLink(410), 'dead');
   assert.equal(classifyLink(403, {domain: 'example.org'}), 'restricted');
   for (const status of [0, 401, 403, 429, 503]) assert.equal(classifyLink(status), 'unverified');
+});
+
+test('dead and unverified links fail the run; alive, restricted and collected links do not', () => {
+  for (const classification of ['dead', 'unverified']) assert.equal(isFailingLink(classification), true);
+  for (const classification of ['alive', 'restricted', 'collected']) assert.equal(isFailingLink(classification), false);
 });

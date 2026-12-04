@@ -1,7 +1,7 @@
 import { chromium } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { fetchManifest, finishStatus, openPublicPage, pooled, siteUrl, withAuditPage, writeAuditReport } from './common.mjs';
-import { classifyLink, probe } from './probe.mjs';
+import { classifyLink, isFailingLink, probe } from './probe.mjs';
 
 const report = {status:'incomplete',publicationId:null,results:[],errors:[],pages:[]};
 let browser;
@@ -50,7 +50,7 @@ try {
   report.summary = Object.fromEntries(['alive', 'dead', 'restricted', 'unverified', 'collected'].map(status =>
     [status, report.results.filter(x => x.classification === status).length]));
   let after;try{after=await fetchManifest();}catch(error){report.errors.push(error.message);}
-  report.status=finishStatus(before,after,report.errors.length>0 || report.results.some(x=>x.classification==='dead'));
+  report.status=finishStatus(before,after,report.errors.length>0 || report.results.some(x=>isFailingLink(x.classification)));
   if(pages.some(x=>x.failed))report.status='incomplete';
 }catch(error){report.errors.push(error.message);}
 finally{await browser?.close();await writeAuditReport('links',report);}
